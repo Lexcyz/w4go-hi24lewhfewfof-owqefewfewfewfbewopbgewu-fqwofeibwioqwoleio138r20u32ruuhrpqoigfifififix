@@ -1,6 +1,7 @@
 --!strict
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Teams = game:GetService("Teams")
 local RunService = game:GetService("RunService")
 
@@ -16,7 +17,10 @@ local SCRIPT_MARKER_NAME = "MorphCharacterTrackerScript"
 
 local TEACHERS_FOLDER_NAME = "Teachers"
 local ALICES_FOLDER_NAME = "Alices"
+local DEBRIS_FOLDER_NAME = "Debris"
 local TEACHERS_TEAM_NAME = "Teachers"
+
+local TEACHER_STATS_PATH: { string } = { "Shared", "TeacherStats" }
 
 local SYNC_OUTLINE_GUI_NAME = "LockerRainbowOutlineGui"
 local SYNC_FOCUS_GUI_NAME = "LockerCameraFocusGui"
@@ -94,6 +98,22 @@ local CONFIG = {
 	PortraitRefreshSeconds = 3.0,
 }
 
+type TeacherInfoSpec = {
+	RoleId: string,
+	InfoName: string,
+	MorphName: string,
+	IsAlice: boolean,
+	PartPath: { string },
+	Health: number?,
+	WalkSpeed: number?,
+	RunSpeed: number?,
+	Ammo: number?,
+	Stamina: { [string]: number },
+	AbilityNames: { [string]: boolean },
+	UniqueAbilityNames: { [string]: boolean },
+	LoadedFromModule: boolean,
+}
+
 type MorphMatchInfo = {
 	RoleId: string,
 	MorphName: string,
@@ -139,6 +159,8 @@ type TrackedMorphEntry = {
 local State = {
 	ScreenGui = nil :: ScreenGui?,
 	TrackedEntries = {} :: { [Instance]: TrackedMorphEntry },
+	Specs = {} :: { TeacherInfoSpec },
+	SpecsLoadedAllFromModules = false,
 	SwipePhase = 0,
 	ScanAccumulator = 0,
 	WorkspaceChildAddedConn = nil :: RBXScriptConnection?,
@@ -147,6 +169,8 @@ local State = {
 	TeachersDescRemovingConn = nil :: RBXScriptConnection?,
 	AlicesDescAddedConn = nil :: RBXScriptConnection?,
 	AlicesDescRemovingConn = nil :: RBXScriptConnection?,
+	DebrisDescAddedConn = nil :: RBXScriptConnection?,
+	DebrisDescRemovingConn = nil :: RBXScriptConnection?,
 	DestroyingConn = nil :: RBXScriptConnection?,
 	IsRunning = false,
 }
@@ -254,15 +278,294 @@ local function easeInBack(t: number, overshoot: number): number
 	return c3 * x * x * x - c1 * x * x
 end
 
-local function hasChildPath(root: Instance, pathSegments: { string }): boolean
+local function findInstanceByPath(root: Instance?, pathSegments: { string }): Instance?
 	local current: Instance? = root
 	for index = 1, #pathSegments do
 		if current == nil then
-			return false
+			return nil
 		end
 		current = current:FindFirstChild(pathSegments[index])
 	end
-	return current ~= nil
+	return current
+end
+
+local function hasChildPath(root: Instance?, pathSegments: { string }): boolean
+	return findInstanceByPath(root, pathSegments) ~= nil
+end
+
+local function numbersMatch(a: number, b: number, tolerance: number): boolean
+	if a ~= a or b ~= b then
+		return false
+	end
+	if a == math.huge or b == math.huge then
+		return a == b
+	end
+	return math.abs(a - b) <= tolerance
+end
+
+local function addAbilityToken(targetSet: { [string]: boolean }, rawName: string)
+	if rawName ~= "" then
+		targetSet[string.lower(rawName)] = true
+	end
+end
+
+local function makeDefaultSpecs(): { TeacherInfoSpec }
+	local specs: { TeacherInfoSpec } = {
+		{
+			RoleId = "MissCircle",
+			InfoName = "CircleInfo",
+			MorphName = "Miss Circle",
+			IsAlice = false,
+			PartPath = PATH_MISS_CIRCLE,
+			Health = 600,
+			WalkSpeed = 4,
+			RunSpeed = 28.25,
+			Ammo = nil,
+			Stamina = {
+				maxstamina = 110,
+				staminadraintick = 0.15,
+				staminadrainpertick = 0.75,
+				staminaregentick = 0.1,
+				staminaregenpertick = 1.75,
+				regendelaytime = 0.3,
+				staminaonkill = 10,
+			},
+			AbilityNames = {
+				enrage = true,
+				attack = true,
+				lunge = true,
+			},
+			UniqueAbilityNames = {},
+			LoadedFromModule = false,
+		},
+		{
+			RoleId = "MissBloomie",
+			InfoName = "BloomieInfo",
+			MorphName = "Miss Bloomie",
+			IsAlice = false,
+			PartPath = PATH_MISS_BLOOMIE,
+			Health = 600,
+			WalkSpeed = 4,
+			RunSpeed = 28.75,
+			Ammo = 8,
+			Stamina = {
+				maxstamina = 110,
+				staminadraintick = 0.15,
+				staminadrainpertick = 0.75,
+				staminaregentick = 0.1,
+				staminaregenpertick = 1.75,
+				regendelaytime = 0.3,
+				staminaonkill = 10,
+			},
+			AbilityNames = {
+				aim = true,
+				reload = true,
+				chemistry = true,
+				attack = true,
+			},
+			UniqueAbilityNames = {},
+			LoadedFromModule = false,
+		},
+		{
+			RoleId = "MissThavel",
+			InfoName = "ThavelInfo",
+			MorphName = "Miss Thavel",
+			IsAlice = false,
+			PartPath = PATH_MISS_THAVEL,
+			Health = 600,
+			WalkSpeed = 6,
+			RunSpeed = 29.75,
+			Ammo = nil,
+			Stamina = {
+				maxstamina = 110,
+				staminadraintick = 0.15,
+				staminadrainpertick = 0.85,
+				staminaregentick = 0.1,
+				staminaregenpertick = 1.75,
+				regendelaytime = 0.3,
+				staminaonkill = 10,
+			},
+			AbilityNames = {
+				pounce = true,
+				instincts = true,
+				attack = true,
+			},
+			UniqueAbilityNames = {},
+			LoadedFromModule = false,
+		},
+		{
+			RoleId = "AlicePhase2",
+			InfoName = "AlicePhase2Info",
+			MorphName = "Alice",
+			IsAlice = true,
+			PartPath = PATH_ALICE_PHASE_2,
+			Health = math.huge,
+			WalkSpeed = 16,
+			RunSpeed = 37.5,
+			Ammo = nil,
+			Stamina = {
+				maxstamina = math.huge,
+				staminadraintick = 0.2,
+				staminadrainpertick = 0,
+				staminaregentick = 0.15,
+				staminaregenpertick = 1.25,
+				regendelaytime = 0.35,
+				staminaonkill = 10,
+			},
+			AbilityNames = {
+				attack = true,
+				esp = true,
+				scopophobia = true,
+				tentacles = true,
+				chapodiphobia = true,
+				spidercrawl = true,
+				arachnophobia = true,
+				spikes = true,
+				aichmophobia = true,
+			},
+			UniqueAbilityNames = {},
+			LoadedFromModule = false,
+		},
+		{
+			RoleId = "Alice",
+			InfoName = "AliceInfo",
+			MorphName = "Alice",
+			IsAlice = true,
+			PartPath = PATH_ALICE,
+			Health = 1200,
+			WalkSpeed = 12,
+			RunSpeed = 32,
+			Ammo = nil,
+			Stamina = {
+				maxstamina = 105,
+				staminadraintick = 0.15,
+				staminadrainpertick = 1,
+				staminaregentick = 0.1,
+				staminaregenpertick = 1.5,
+				regendelaytime = 0.3,
+				staminaonkill = 10,
+			},
+			AbilityNames = {
+				grab = true,
+				throw = true,
+				ripapart = true,
+				["rip & tear"] = true,
+				teleport = true,
+				spikes = true,
+				["spike trail"] = true,
+				spikebloom = true,
+				["spike bloom"] = true,
+				retreat = true,
+				attack = true,
+			},
+			UniqueAbilityNames = {},
+			LoadedFromModule = false,
+		},
+	}
+
+	return specs
+end
+
+local function rebuildUniqueAbilityIndex(specs: { TeacherInfoSpec })
+	local counts: { [string]: number } = {}
+	for i = 1, #specs do
+		for abilityKey in pairs(specs[i].AbilityNames) do
+			counts[abilityKey] = (counts[abilityKey] or 0) + 1
+		end
+	end
+
+	for i = 1, #specs do
+		local spec = specs[i]
+		table.clear(spec.UniqueAbilityNames)
+		for abilityKey in pairs(spec.AbilityNames) do
+			if counts[abilityKey] == 1 then
+				spec.UniqueAbilityNames[abilityKey] = true
+			end
+		end
+	end
+end
+
+local function applyModuleDataToSpec(spec: TeacherInfoSpec, modData: { [any]: any })
+	if type(modData.Health) == "number" then
+		spec.Health = modData.Health
+	end
+	if type(modData.WalkSpeed) == "number" then
+		spec.WalkSpeed = modData.WalkSpeed
+	end
+	if type(modData.RunSpeed) == "number" then
+		spec.RunSpeed = modData.RunSpeed
+	end
+	if type(modData.Ammo) == "number" then
+		spec.Ammo = modData.Ammo
+	end
+
+	if type(modData.Stamina) == "table" then
+		table.clear(spec.Stamina)
+		for k, v in pairs(modData.Stamina) do
+			if type(k) == "string" and type(v) == "number" then
+				spec.Stamina[string.lower(k)] = v
+			end
+		end
+	end
+
+	if type(modData.Movesets) == "table" then
+		table.clear(spec.AbilityNames)
+		for moveKey, moveDef in pairs(modData.Movesets) do
+			if type(moveKey) == "string" then
+				addAbilityToken(spec.AbilityNames, moveKey)
+			end
+			if type(moveDef) == "table" and type(moveDef.Name) == "string" then
+				addAbilityToken(spec.AbilityNames, moveDef.Name)
+			end
+		end
+	end
+
+	spec.LoadedFromModule = true
+end
+
+local function ensureTeacherStatsSpecs(): { TeacherInfoSpec }
+	if #State.Specs == 0 then
+		State.Specs = makeDefaultSpecs()
+		rebuildUniqueAbilityIndex(State.Specs)
+	end
+
+	if State.SpecsLoadedAllFromModules then
+		return State.Specs
+	end
+
+	local statsFolder = findInstanceByPath(ReplicatedStorage, TEACHER_STATS_PATH)
+	if not statsFolder then
+		return State.Specs
+	end
+
+	local allLoaded = true
+	local anyUpdated = false
+
+	for i = 1, #State.Specs do
+		local spec = State.Specs[i]
+		if not spec.LoadedFromModule then
+			local infoObj = statsFolder:FindFirstChild(spec.InfoName)
+			if infoObj and infoObj:IsA("ModuleScript") then
+				local ok, modData = pcall(function()
+					return (require :: any)(infoObj)
+				end)
+				if ok and type(modData) == "table" then
+					applyModuleDataToSpec(spec, modData)
+					anyUpdated = true
+				else
+					allLoaded = false
+				end
+			else
+				allLoaded = false
+			end
+		end
+	end
+
+	if anyUpdated then
+		rebuildUniqueAbilityIndex(State.Specs)
+	end
+	State.SpecsLoadedAllFromModules = allLoaded
+	return State.Specs
 end
 
 local function resolvePlayerForCharacterModel(characterModel: Instance): Player?
@@ -297,6 +600,237 @@ local function isPlayerInTeachersTeam(player: Player): boolean
 	return false
 end
 
+local function findDebrisEntryForCharacter(characterModel: Instance, player: Player?): Instance?
+	local debrisFolder = workspace:FindFirstChild(DEBRIS_FOLDER_NAME)
+	if not debrisFolder then
+		return nil
+	end
+
+	local direct = debrisFolder:FindFirstChild(characterModel.Name)
+	if direct then
+		return direct
+	end
+
+	if player and player.Name ~= characterModel.Name then
+		local byPlayerName = debrisFolder:FindFirstChild(player.Name)
+		if byPlayerName then
+			return byPlayerName
+		end
+	end
+
+	return nil
+end
+
+local function findLiveHumanoid(characterModel: Instance): Humanoid?
+	local humanoid = characterModel:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		humanoid = characterModel:FindFirstChildWhichIsA("Humanoid", true)
+	end
+	return humanoid
+end
+
+local function readHumanoidStaminaStats(humanoid: Humanoid?): { [string]: number }?
+	if not humanoid then
+		return nil
+	end
+
+	local staminaObj = humanoid:FindFirstChild("StaminaStats")
+	if not staminaObj then
+		return nil
+	end
+
+	local collected: { [string]: number } = {}
+	local hasAny = false
+
+	for attrName, attrVal in pairs(staminaObj:GetAttributes()) do
+		if type(attrVal) == "number" then
+			collected[string.lower(attrName)] = attrVal
+			hasAny = true
+		end
+	end
+
+	for _, child in ipairs(staminaObj:GetChildren()) do
+		if child:IsA("NumberValue") or child:IsA("IntValue") then
+			collected[string.lower(child.Name)] = child.Value
+			hasAny = true
+		end
+	end
+
+	if not hasAny then
+		return nil
+	end
+	return collected
+end
+
+local function readPlayerAbilitiesFromGameUI(player: Player): { [string]: boolean }?
+	local pGui: Instance? = player:FindFirstChild("PlayerGui")
+	if pGui == nil and player == localPlayer then
+		pGui = playerGui
+	end
+	if not pGui then
+		return nil
+	end
+
+	local gameUI = pGui:FindFirstChild("GameUI")
+	if not gameUI then
+		return nil
+	end
+
+	local abilitiesList = gameUI:FindFirstChild("AbilitiesList")
+		or gameUI:FindFirstChild("AbilitiesList", true)
+	if not abilitiesList then
+		return nil
+	end
+
+	local found: { [string]: boolean } = {}
+	local hasAny = false
+
+	for _, child in ipairs(abilitiesList:GetChildren()) do
+		if not child:IsA("UILayout") and not child:IsA("UIPadding") and not child:IsA("UIConstraint") then
+			addAbilityToken(found, child.Name)
+			hasAny = true
+
+			local nameAttr = child:GetAttribute("Name")
+			if type(nameAttr) == "string" and nameAttr ~= "" then
+				addAbilityToken(found, nameAttr)
+			end
+		end
+	end
+
+	if not hasAny then
+		return nil
+	end
+	return found
+end
+
+local function readLiveAmmo(characterModel: Instance, humanoid: Humanoid?, debrisEntry: Instance?): number?
+	local containers: { Instance } = { characterModel }
+	if humanoid then
+		table.insert(containers, humanoid)
+	end
+	if debrisEntry then
+		table.insert(containers, debrisEntry)
+		local weaponObj = debrisEntry:FindFirstChild("Weapon")
+		if weaponObj then
+			table.insert(containers, weaponObj)
+		end
+	end
+
+	for i = 1, #containers do
+		local container = containers[i]
+		local ammoAttr = container:GetAttribute("Ammo") or container:GetAttribute("MaxAmmo")
+		if type(ammoAttr) == "number" then
+			return ammoAttr
+		end
+		local ammoVal = container:FindFirstChild("Ammo") or container:FindFirstChild("MaxAmmo")
+		if ammoVal and (ammoVal:IsA("NumberValue") or ammoVal:IsA("IntValue")) then
+			return ammoVal.Value
+		end
+	end
+
+	return nil
+end
+
+local function matchCharacterToSpec(
+	characterModel: Instance,
+	player: Player,
+	isAliceFolder: boolean
+): TeacherInfoSpec?
+	local specs = ensureTeacherStatsSpecs()
+	local humanoid = findLiveHumanoid(characterModel)
+	local staminaStats = readHumanoidStaminaStats(humanoid)
+	local abilities = readPlayerAbilitiesFromGameUI(player)
+	local debrisEntry = findDebrisEntryForCharacter(characterModel, player)
+	local liveAmmo = readLiveAmmo(characterModel, humanoid, debrisEntry)
+
+	local bestSpec: TeacherInfoSpec? = nil
+	local bestScore = 0
+
+	for i = 1, #specs do
+		local spec = specs[i]
+		if spec.IsAlice == isAliceFolder then
+			local score = 0
+			local hasConcreteMatch = false
+
+			-- 1) ตรวจชื่อความสามารถใน PlayerGui.GameUI.AbilitiesList เทียบกับ Movesets ในไฟล์ Info
+			if abilities then
+				local uniqueHits = 0
+				for abilityKey in pairs(abilities) do
+					if spec.UniqueAbilityNames[abilityKey] then
+						uniqueHits += 1
+					end
+				end
+				if uniqueHits > 0 then
+					score += uniqueHits * 120
+					hasConcreteMatch = true
+				end
+			end
+
+			-- 2) ตรวจพาร์ทเฉพาะตัวในโมเดลและใน workspace.Debris.<ชื่อ>
+			if hasChildPath(characterModel, spec.PartPath) or hasChildPath(debrisEntry, spec.PartPath) then
+				score += 80
+				hasConcreteMatch = true
+			end
+
+			-- 3) ตรวจ Humanoid.StaminaStats เทียบกับตาราง Stamina ในไฟล์ Info
+			if staminaStats then
+				local staminaMatches = 0
+				local staminaMismatches = 0
+				for statKey, expectedVal in pairs(spec.Stamina) do
+					local liveVal = staminaStats[statKey]
+					if liveVal ~= nil then
+						if numbersMatch(liveVal, expectedVal, 0.02) then
+							staminaMatches += 1
+						else
+							staminaMismatches += 1
+						end
+					end
+				end
+
+				if staminaMatches > 0 then
+					score += staminaMatches * 10 - staminaMismatches * 45
+					if staminaMismatches == 0 then
+						hasConcreteMatch = true
+					end
+				end
+			end
+
+			-- 4) ตรวจ Health / Speed / Ammo เทียบกับไฟล์ Info
+			if humanoid then
+				if spec.Health ~= nil then
+					if numbersMatch(humanoid.MaxHealth, spec.Health, 1.0) then
+						score += 12
+					else
+						score -= 20
+					end
+				end
+
+				local liveWalk = humanoid.WalkSpeed
+				if
+					(spec.WalkSpeed ~= nil and numbersMatch(liveWalk, spec.WalkSpeed, 0.5))
+					or (spec.RunSpeed ~= nil and numbersMatch(liveWalk, spec.RunSpeed, 0.5))
+				then
+					score += 15
+				end
+			end
+
+			if spec.Ammo ~= nil and liveAmmo ~= nil then
+				if numbersMatch(liveAmmo, spec.Ammo, 1.0) then
+					score += 35
+					hasConcreteMatch = true
+				end
+			end
+
+			if hasConcreteMatch and score > bestScore then
+				bestScore = score
+				bestSpec = spec
+			end
+		end
+	end
+
+	return bestSpec
+end
+
 local function detectMorphOnTeacherModel(characterModel: Instance): MorphMatchInfo?
 	local player = resolvePlayerForCharacterModel(characterModel)
 	if not player then
@@ -307,39 +841,19 @@ local function detectMorphOnTeacherModel(characterModel: Instance): MorphMatchIn
 		return nil
 	end
 
+	local spec = matchCharacterToSpec(characterModel, player, false)
+	if not spec then
+		return nil
+	end
+
 	local displayName = if player.DisplayName ~= "" then player.DisplayName else player.Name
-
-	if hasChildPath(characterModel, PATH_MISS_CIRCLE) then
-		return {
-			RoleId = "MissCircle",
-			MorphName = "Miss Circle",
-			Player = player,
-			DisplayName = displayName,
-			CharacterModel = characterModel,
-		}
-	end
-
-	if hasChildPath(characterModel, PATH_MISS_BLOOMIE) then
-		return {
-			RoleId = "MissBloomie",
-			MorphName = "Miss Bloomie",
-			Player = player,
-			DisplayName = displayName,
-			CharacterModel = characterModel,
-		}
-	end
-
-	if hasChildPath(characterModel, PATH_MISS_THAVEL) then
-		return {
-			RoleId = "MissThavel",
-			MorphName = "Miss Thavel",
-			Player = player,
-			DisplayName = displayName,
-			CharacterModel = characterModel,
-		}
-	end
-
-	return nil
+	return {
+		RoleId = spec.RoleId,
+		MorphName = spec.MorphName,
+		Player = player,
+		DisplayName = displayName,
+		CharacterModel = characterModel,
+	}
 end
 
 local function detectMorphOnAliceModel(characterModel: Instance): MorphMatchInfo?
@@ -348,29 +862,19 @@ local function detectMorphOnAliceModel(characterModel: Instance): MorphMatchInfo
 		return nil
 	end
 
+	local spec = matchCharacterToSpec(characterModel, player, true)
+	if not spec then
+		return nil
+	end
+
 	local displayName = if player.DisplayName ~= "" then player.DisplayName else player.Name
-
-	if hasChildPath(characterModel, PATH_ALICE_PHASE_2) then
-		return {
-			RoleId = "AlicePhase2",
-			MorphName = "Alice Phase 2",
-			Player = player,
-			DisplayName = displayName,
-			CharacterModel = characterModel,
-		}
-	end
-
-	if hasChildPath(characterModel, PATH_ALICE) then
-		return {
-			RoleId = "Alice",
-			MorphName = "Alice",
-			Player = player,
-			DisplayName = displayName,
-			CharacterModel = characterModel,
-		}
-	end
-
-	return nil
+	return {
+		RoleId = spec.RoleId,
+		MorphName = spec.MorphName,
+		Player = player,
+		DisplayName = displayName,
+		CharacterModel = characterModel,
+	}
 end
 
 local function findCharacterHeadPart(characterModel: Instance): BasePart?
@@ -420,21 +924,36 @@ local function computeHeadAnchorWorldPosition(characterModel: Instance): Vector3
 end
 
 local function readCharacterHealth(characterModel: Instance): (number, number)
-	local humanoid = characterModel:FindFirstChildOfClass("Humanoid")
-	if not humanoid then
-		local found = characterModel:FindFirstChildWhichIsA("Humanoid", true)
-		if found then
-			humanoid = found
-		end
-	end
-
+	local humanoid = findLiveHumanoid(characterModel)
 	if humanoid then
-		local maxHealth = math.max(humanoid.MaxHealth, 1)
-		local health = math.clamp(humanoid.Health, 0, maxHealth)
-		return health, maxHealth
+		local maxHealth = humanoid.MaxHealth
+		if maxHealth == math.huge or maxHealth ~= maxHealth then
+			return math.huge, math.huge
+		end
+		local safeMax = math.max(maxHealth, 1)
+		local health = math.clamp(humanoid.Health, 0, safeMax)
+		return health, safeMax
 	end
 
 	return 100, 100
+end
+
+local function computeHealthRatio(health: number, maxHealth: number): number
+	if maxHealth == math.huge or health == math.huge then
+		return if health > 0 then 1 else 0
+	end
+	return math.clamp(health / math.max(maxHealth, 1), 0, 1)
+end
+
+local function formatHealthText(health: number, maxHealth: number): string
+	if maxHealth == math.huge or health == math.huge then
+		return "INF/INF"
+	end
+	return string.format(
+		"%d/%d",
+		math.floor(health + 0.5),
+		math.floor(maxHealth + 0.5)
+	)
 end
 
 local function findGuiByName(guiName: string): ScreenGui?
@@ -1026,6 +1545,21 @@ local function scanAllMorphCharacters()
 		end
 	end
 
+	-- ตรวจผู้เล่นทุกคนใน Players ที่อยู่ในทีม Teachers เพิ่มเติม เผื่อตัวละครไม่ได้อยู่ในโฟลเดอร์ Teachers
+	local allPlayers = Players:GetPlayers()
+	for index = 1, #allPlayers do
+		local plr = allPlayers[index]
+		local charModel = plr.Character
+		if charModel and charModel:IsDescendantOf(workspace) and activeMatches[charModel] == nil then
+			if isPlayerInTeachersTeam(plr) then
+				local matchInfo = detectMorphOnTeacherModel(charModel)
+				if matchInfo then
+					activeMatches[charModel] = matchInfo
+				end
+			end
+		end
+	end
+
 	local now = os.clock()
 
 	for characterModel, matchInfo in pairs(activeMatches) do
@@ -1061,7 +1595,7 @@ local function scanAllMorphCharacters()
 			populateMorphPortrait(card, characterModel)
 
 			local health, maxHealth = readCharacterHealth(characterModel)
-			local initialRatio = math.clamp(health / math.max(maxHealth, 1), 0, 1)
+			local initialRatio = computeHealthRatio(health, maxHealth)
 			local anchorPos = computeHeadAnchorWorldPosition(characterModel)
 
 			State.TrackedEntries[characterModel] = {
@@ -1113,6 +1647,14 @@ local function rebindFolderWatchers()
 		State.AlicesDescRemovingConn:Disconnect()
 		State.AlicesDescRemovingConn = nil
 	end
+	if State.DebrisDescAddedConn then
+		State.DebrisDescAddedConn:Disconnect()
+		State.DebrisDescAddedConn = nil
+	end
+	if State.DebrisDescRemovingConn then
+		State.DebrisDescRemovingConn:Disconnect()
+		State.DebrisDescRemovingConn = nil
+	end
 
 	local teachersFolder = workspace:FindFirstChild(TEACHERS_FOLDER_NAME)
 	if teachersFolder then
@@ -1130,6 +1672,16 @@ local function rebindFolderWatchers()
 			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
 		end)
 		State.AlicesDescRemovingConn = alicesFolder.DescendantRemoving:Connect(function()
+			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
+		end)
+	end
+
+	local debrisFolder = workspace:FindFirstChild(DEBRIS_FOLDER_NAME)
+	if debrisFolder then
+		State.DebrisDescAddedConn = debrisFolder.DescendantAdded:Connect(function()
+			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
+		end)
+		State.DebrisDescRemovingConn = debrisFolder.DescendantRemoving:Connect(function()
 			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
 		end)
 	end
@@ -1267,7 +1819,7 @@ local function updateEntryVisual(
 		+ (CONFIG.MinDistanceScale - CONFIG.MaxDistanceScale) * distanceT
 	local finalScale = math.max(distanceScale * entry.CurrentPopScale, 0.001)
 
-	local targetHealthRatio = math.clamp(entry.LastHealth / math.max(entry.LastMaxHealth, 1), 0, 1)
+	local targetHealthRatio = computeHealthRatio(entry.LastHealth, entry.LastMaxHealth)
 	local healthAlpha = dampFactor(CONFIG.HealthBarLerpSpeed, deltaTime)
 	entry.CurrentHealthRatio = entry.CurrentHealthRatio + (targetHealthRatio - entry.CurrentHealthRatio) * healthAlpha
 
@@ -1282,11 +1834,7 @@ local function updateEntryVisual(
 	card.MorphNameLabel.TextTransparency = fadeTransparency(0, alpha)
 	card.DisplayNameLabel.TextTransparency = fadeTransparency(0, alpha)
 	card.HealthLabel.TextTransparency = fadeTransparency(0, alpha)
-	card.HealthLabel.Text = string.format(
-		"%d/%d",
-		math.floor(entry.LastHealth + 0.5),
-		math.floor(entry.LastMaxHealth + 0.5)
-	)
+	card.HealthLabel.Text = formatHealthText(entry.LastHealth, entry.LastMaxHealth)
 	card.BarTrack.BackgroundTransparency = fadeTransparency(CONFIG.TrackBackgroundTransparency, alpha)
 	card.BarFill.BackgroundTransparency = fadeTransparency(0, alpha)
 	card.BarFill.Visible = entry.CurrentHealthRatio > 0.002
@@ -1366,6 +1914,16 @@ local function cleanupAll()
 		State.AlicesDescRemovingConn = nil
 	end
 
+	if State.DebrisDescAddedConn then
+		State.DebrisDescAddedConn:Disconnect()
+		State.DebrisDescAddedConn = nil
+	end
+
+	if State.DebrisDescRemovingConn then
+		State.DebrisDescRemovingConn:Disconnect()
+		State.DebrisDescRemovingConn = nil
+	end
+
 	if State.DestroyingConn then
 		State.DestroyingConn:Disconnect()
 		State.DestroyingConn = nil
@@ -1402,19 +1960,28 @@ local function startSystem()
 	local sharedTable = shared :: { [string]: any }
 	sharedTable[GLOBAL_CLEANUP_KEY] = cleanupAll
 
+	ensureTeacherStatsSpecs()
 	ensureScreenGui()
 	rebindFolderWatchers()
 	scanAllMorphCharacters()
 
 	State.WorkspaceChildAddedConn = workspace.ChildAdded:Connect(function(child: Instance)
-		if child.Name == TEACHERS_FOLDER_NAME or child.Name == ALICES_FOLDER_NAME then
+		if
+			child.Name == TEACHERS_FOLDER_NAME
+			or child.Name == ALICES_FOLDER_NAME
+			or child.Name == DEBRIS_FOLDER_NAME
+		then
 			rebindFolderWatchers()
 			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
 		end
 	end)
 
 	State.WorkspaceChildRemovedConn = workspace.ChildRemoved:Connect(function(child: Instance)
-		if child.Name == TEACHERS_FOLDER_NAME or child.Name == ALICES_FOLDER_NAME then
+		if
+			child.Name == TEACHERS_FOLDER_NAME
+			or child.Name == ALICES_FOLDER_NAME
+			or child.Name == DEBRIS_FOLDER_NAME
+		then
 			rebindFolderWatchers()
 			State.ScanAccumulator = CONFIG.ScanIntervalSeconds
 		end
