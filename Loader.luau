@@ -9,7 +9,6 @@ local SCRIPT_FILES = {
     "JIceCreamD.luau",
     "JInfStamina.lua",
     "JInfStv2.luau",
-    "JInfTeacher1.luau",
     "JInfoTeacher.luau",
     "JItemScroll.luau",
     "JLocker ThunderRecode.luau",
